@@ -1,0 +1,10 @@
+node_modules/
+www/
+.cache/
+.env*
+.xreview/
+.playwright-mcp/
+# Playwright browser state from the live pass holds session cookies.
+evidence/
+*kubeconfig*
+recordings/casts/*.gif
