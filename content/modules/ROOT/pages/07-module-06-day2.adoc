@@ -144,6 +144,8 @@ sleep 15; until [ "$(oc get catalogsource -n openshift-marketplace {catalog_sour
 Expected result: the three resources are `configured`, the CatalogSource now points at a new
 digest (`…redhat-operator-index@sha256:8de16fd6…`), and the catalog offers three packages:
 `openshift-cert-manager-operator`, `loki-operator` and `kubernetes-nmstate-operator`.
+If the list comes back empty, the old catalog pod reported `READY` while the new one was still
+starting (seen once in a re-run); wait a few seconds and run `oc get packagemanifests …` again.
 
 NOTE: The CatalogSource was already `READY` on the old image, so the `sleep 15` gives OLM time to
 start serving the new one before the loop checks.
