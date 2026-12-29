@@ -1,9 +1,13 @@
 * xref:index.adoc[Introduction]
-* xref:01-overview.adoc[Architecture and Control Boundaries]
+* xref:01-overview.adoc[Module 1: Architecture]
 * xref:02-details.adoc[Prerequisites and Environment]
 
-.CHANGE-ME track name (CHANGE-ME minutes)
-* xref:03-module-01-CHANGE-ME.adoc[Module 1: CHANGE-ME]
+.Build and ship (about 3 hours)
+* xref:03-module-02-install.adoc[Module 2: Install owh]
+* xref:04-module-03-package.adoc[Module 3: Build a package]
+* xref:05-module-04-connected.adoc[Module 4: Connected Quay and proxy cache]
+* xref:06-module-05-disconnected.adoc[Module 5: Fully disconnected Quay]
+* xref:07-module-06-day2.adoc[Module 6: Day 2, add operators]
 
 .Wrap-up
 * xref:90-cleanup.adoc[Cleanup]

@@ -1,0 +1,178 @@
+= Module 5: Fully disconnected Quay
+:navtitle: Module 5: Fully disconnected Quay
+
+In a fully disconnected site, the builder never sees the registry and the cluster never sees the
+internet. Only media crosses. The customer question: *can we carry one file across, fill our
+disconnected Quay from it, and install an operator, with proof that nothing came from outside?*
+
+In this module you carry the base package and the owh image to the disconnected host, push the
+package into the disconnected Quay, apply the cluster resources on `{cluster}`, install the
+Kubernetes NMState Operator, and prove from the node that it has no route out.
+
+.New to these terms?
+[%collapsible]
+====
+* *Hydrate* — fill an empty or older registry from a package.
+* *CatalogSource* — tells OLM (Operator Lifecycle Manager) which catalog image to read; owh pins it by digest.
+* *CSV (ClusterServiceVersion)* — the installed operator version; `Succeeded` means it is running.
+* *Copied CSV* — OLM copies a cluster-wide operator's CSV into every namespace; filter it out with the `olm.copiedFrom` label.
+====
+
+== Technical context
+
+The disconnected side runs the same owh image as the builder, without a database or UI:
+`owh mirror --from file://<unpacked package> --to docker://<registry>/<prefix>` pushes the blobs
+and manifests listed in the package, then writes `cluster-resources/` for that registry. Those
+are three manifests:
+
+* `idms-owh.yaml`: an ImageDigestMirrorSet mapping each source repository to the disconnected Quay.
+* `cs-redhat-operator-index-v4-22.yaml`: the CatalogSource, its image pinned by `@sha256`.
+* `cc-redhat-operator-index-v4-22.yaml`: the same catalog as an OLM v1 ClusterCatalog.
+
+With the default OperatorHub sources disabled, the owh CatalogSource is the only catalog the
+cluster can install from, and it lists only what the package contains.
+
+== Learning objectives
+
+* Move a package across the gap and verify it on arrival.
+* Push a package into a disconnected Quay with `owh mirror --from file://`.
+* Install an operator from the pinned catalog and prove the node cannot reach the internet.
+
+== Exercise 1: Carry the package and the owh image
+
+On the builder. `scp` stands in for your transfer media; `lab` is the disconnected host.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+sha256sum sno422-base.tar.gz | tee sno422-base.tar.gz.sha256
+podman save localhost/owh:latest | gzip > owh-image.tar.gz; ls -lh owh-image.tar.gz
+time scp -q sno422-base.tar.gz sno422-base.tar.gz.sha256 owh-image.tar.gz {disc_host}:
+ssh {disc_host} "sha256sum -c sno422-base.tar.gz.sha256 && podman load -q -i owh-image.tar.gz && podman images localhost/owh"
+----
+
+Expected result: on the disconnected host `sha256sum -c` prints `sno422-base.tar.gz: OK`, and
+`localhost/owh latest` is listed with the same image ID as on the builder (`1654e1da994c` in the
+video). The checksum is the same one owh used to name the package.
+
+video::{videos}/05-01-carry.mp4[width=720,opts=controls]
+
+== Exercise 2: Push the package into the disconnected Quay
+
+On the disconnected host. The auth file holds credentials for `{disc_registry}` only.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+REG={disc_registry}; rm -rf ~/m5; mkdir -p ~/m5/store && tar -xzf sno422-base.tar.gz -C ~/m5/store && ls ~/m5/store
+podman run --rm --network host --security-opt label=disable --user 0 -v ~/m5:/work -v {disc_authfile}:/auth.json:ro -v /etc/pki/ca-trust/extracted:/etc/pki/ca-trust/extracted:ro localhost/owh:latest mirror --from file:///work/store --to docker://$REG/owh --authfile /auth.json --resources /work/cluster-resources 2>&1 | tail -4
+ls ~/m5/cluster-resources
+skopeo list-tags --authfile {disc_authfile} docker://$REG/owh/redhat/redhat-operator-index | jq -c .Tags
+----
+
+Expected result: `pushed {disc_registry}/owh/…@sha256:…` lines, ending with `cluster resources
+in /work/cluster-resources: idms-owh.yaml, cs-redhat-operator-index-v4-22.yaml,
+cc-redhat-operator-index-v4-22.yaml`. The catalog's tags include `v4.22-2030b6da34d0`, the same
+pin tag the connected Quay got in Module 4: one package, one catalog digest, wherever it lands.
+
+NOTE: Other tags may be listed too (here `v4.22-ffb5ef7eb081` and `v5.0-…` from earlier packages).
+Pin tags never move, so older packages stay installable.
+
+`--user 0` in rootless podman is your own user, which owns the `0600` auth file;
+`--security-opt label=disable` lets the container read the mounted files under SELinux.
+
+video::{videos}/05-02-hydrate.mp4[width=720,opts=controls]
+
+== Exercise 3: Apply the cluster resources and install an operator
+
+On the disconnected host, with the cluster's kubeconfig:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+export KUBECONFIG={kubeconfig}; oc apply -f ~/m5/cluster-resources/
+oc get catalogsource -n openshift-marketplace {catalog_source} -o jsonpath="{.spec.image}{\"\n\"}"
+until [ "$(oc get catalogsource -n openshift-marketplace {catalog_source} -o jsonpath={.status.connectionState.lastObservedState})" = READY ]; do sleep 5; done; echo catalog READY
+oc get packagemanifests -n openshift-marketplace -l catalog={catalog_source} -o name
+----
+
+Expected result: the CatalogSource image is
+`{disc_registry}/owh/redhat/redhat-operator-index@sha256:2030b6da…` (a digest, not a tag), the
+loop prints `catalog READY`, and the catalog offers exactly two packages:
+`kubernetes-nmstate-operator` and `openshift-cert-manager-operator`.
+
+NOTE: On a cluster where these objects were created by hand, `oc apply` warns that the
+`last-applied-configuration` annotation is missing and patches it. This is expected.
+
+Subscribe to the NMState operator from that catalog:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+oc apply -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-nmstate
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: openshift-nmstate
+  namespace: openshift-nmstate
+spec:
+  targetNamespaces: [openshift-nmstate]
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kubernetes-nmstate-operator
+  namespace: openshift-nmstate
+spec:
+  name: kubernetes-nmstate-operator
+  channel: stable
+  source: {catalog_source}
+  sourceNamespace: openshift-marketplace
+YAML
+until CSV=$(oc get sub -n openshift-nmstate kubernetes-nmstate-operator -o jsonpath={.status.currentCSV}) && [ -n "$CSV" ] && [ "$(oc get csv -n openshift-nmstate $CSV -o jsonpath={.status.phase} 2>/dev/null)" = Succeeded ]; do sleep 10; done; oc get csv -n openshift-nmstate $CSV
+oc get pods -n openshift-nmstate
+----
+
+Expected result: the namespace, OperatorGroup and Subscription are `created`, then
+`kubernetes-nmstate-operator.4.22.0-202612090832` reaches `Succeeded`, and `nmstate-operator-…` is
+`1/1 Running`.
+
+IMPORTANT: Wait for the CSV the Subscription names (`status.currentCSV`). Checking "any CSV in the
+namespace is Succeeded" passes too early: cert-manager's CSV is copied into every namespace, so it
+is already there.
+
+video::{videos}/05-03-apply.mp4[width=720,opts=controls]
+
+== Exercise 4: Prove the air gap
+
+The images were pulled, so where did they come from? Ask the node itself:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+ssh -q core@{node_ip} "curl -sS -m 5 -o /dev/null https://registry.redhat.io; curl -sS -m 5 -o /dev/null https://1.1.1.1; curl -s -m 5 -o /dev/null -w \"registry.owh.internal: HTTP %\{http_code}\n\" https://registry.owh.internal:8443/health/instance"
+----
+
+Expected result: `Could not resolve host: registry.redhat.io`, `Failed to connect to 1.1.1.1 port
+443`, and `registry.owh.internal: HTTP 200`. The node cannot reach Red Hat or the internet, even by
+IP address, but reaches the disconnected Quay, so the operator's images came from there.
+
+video::{videos}/05-04-airgap.mp4[width=720,opts=controls]
+
+== Evidence checkpoint
+
+Before continuing, verify that you can answer:
+
+* Which value in the CatalogSource shows that the catalog cannot change under you?
+* Why does the node test use both a host name and an IP address?
+* What did the disconnected host need besides the package?
+
+.Answer key
+[%collapsible]
+====
+* `spec.image` ends in `@sha256:…`, not a tag.
+* A failed name lookup alone would only prove DNS is missing; the refused connection to `1.1.1.1` proves there is no route either.
+* The owh image (to run `owh mirror`), the auth file for its Quay, and Quay's CA in the host trust store.
+====
+
+Proceed to xref:07-module-06-day2.adoc[Module 6: Day 2, add operators].

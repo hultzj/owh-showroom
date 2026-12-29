@@ -1,0 +1,242 @@
+= Module 4: Connected Quay and proxy cache
+:navtitle: Module 4: Connected Quay and proxy cache
+
+Not every site is fully air-gapped. Often the registry host can be reached from the builder, or
+can reach Red Hat itself, while the clusters cannot. The customer question: *when our Quay is
+reachable, can we skip the tar file, and can Quay simply cache Red Hat's registry for us?*
+
+In this module you install a connected Quay next to owh, let owh push straight into it and verify
+every image, then turn a Quay organization into a pull-through cache for `registry.redhat.io`.
+
+.New to these terms?
+[%collapsible]
+====
+* *mirror-registry* — Red Hat's single-host Quay installer for disconnected and small installs.
+* *Pin tag* — the extra catalog tag owh writes, `v4.22-<first 12 hex of the digest>`, so a tag can never silently move.
+* *Proxy cache organization* — a Quay organization that fetches images from an upstream registry on first pull and keeps them.
+* *ImageDigestMirrorSet (IDMS)* — tells OpenShift to pull `registry.redhat.io/...@sha256:…` from a mirror instead.
+====
+
+== Technical context
+
+*Connected push.* With *Push now to (connected registry)* set, the mirror job pushes every blob and
+manifest from the builder's cache to the target, then writes the filtered catalog under its
+version tag and a pin tag. The package is still recorded, with that registry as its target, so a
+later delta knows what this registry already has.
+
+*Proxy cache.* Quay's proxy cache feature is off in mirror-registry's configuration. Turned on, an
+organization can name an upstream (`registry.redhat.io`) and credentials; a pull of
+`<quay>/rh-proxy/<repository>@sha256:…` is fetched from upstream the first time and served from
+Quay afterwards, for as long as the organization's expiration allows. The cache holds whatever
+was requested. It does not filter the catalog, so it complements an owh catalog rather than
+replacing it.
+
+NOTE: A proxy cache organization is read-only for pushes, so it cannot be an owh push target. The
+IDMS that points a cluster at it is written by hand (Exercise 5).
+
+== Learning objectives
+
+* Install mirror-registry on the builder and let owh authenticate to it.
+* Push a cluster's images straight into Quay and verify each one by digest, including the pin tag.
+* Configure and prove a Quay proxy cache for `registry.redhat.io`.
+
+== Exercise 1: Install a connected Quay on the builder
+
+The Quay password is generated into a `0600` file and masked in all output.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+[ -x mirror-registry/mirror-registry ] || { curl -sfL -o mirror-registry.tar.gz https://mirror.openshift.com/pub/cgw/mirror-registry/latest/mirror-registry-amd64.tar.gz && mkdir -p mirror-registry && tar -xzf mirror-registry.tar.gz -C mirror-registry; }; ./mirror-registry/mirror-registry --version
+[ -s ~/.config/owh/quay-password ] || (umask 077; openssl rand -hex 16 > ~/.config/owh/quay-password)
+QUAY=$(hostname -f):8443; echo $QUAY
+(cd mirror-registry && sudo ./mirror-registry install --quayHostname $QUAY --quayRoot /srv/quay --initUser owh --initPassword "$(cat ~/.config/owh/quay-password)") 2>&1 | sed "s/$(cat ~/.config/owh/quay-password)/********/g" | grep -E "Quay is available|PLAY RECAP|failed=" | tail -3
+----
+
+Expected result: `mirror-registry version 2.0.14` (or newer), a `PLAY RECAP` with `failed=0`, and
+`Quay is available at https://<builder>:8443 with credentials (owh, ********)`. The password never
+appears.
+
+NOTE: The installer takes the password as a command-line argument, so other users on the builder
+can see it in the process list while the install runs. The `sed` only masks the printed output. On
+a shared host, change the password in Quay afterwards.
+
+owh mounts the host's trust store and reads `~/.config/containers/auth.json`, so trust Quay's CA
+and log in to that file:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+sudo cp /srv/quay/quay-rootCA/rootCA.pem /etc/pki/ca-trust/source/anchors/connected-quay.pem && sudo update-ca-trust
+podman login --authfile ~/.config/containers/auth.json -u owh --password-stdin $QUAY < ~/.config/owh/quay-password
+(cd operator-warehouse && ./owh/run.sh > /dev/null 2>&1) && curl -s https://$QUAY/health/instance | jq -c .data.services
+----
+
+Expected result: `Login Succeeded!`, and Quay's health check reports `true` for `auth`,
+`database`, `disk_space`, `registry_gunicorn`, `service_key` and `web_gunicorn`. `curl` needed no
+`-k`, so the CA is trusted.
+
+IMPORTANT: Without `--authfile`, rootless `podman login` writes to `$XDG_RUNTIME_DIR`, which the owh
+containers do not see. The push then fails with `401`, and owh's own diagnosis says so:
+"no credentials for <quay>:8443".
+
+video::{videos}/04-01-quay.mp4[width=720,opts=controls]
+
+== Exercise 2: Push straight into the connected Quay
+
+In the owh UI:
+
+. Open *Clusters*, then *View* on `{cluster}`, and click *Run Mirror*.
+. Set the package name to `sno422-connected`.
+. Set *Push now to (connected registry)* to `<builder>:8443/owh`. Leave the parent as *Base (everything)*.
+. Click *Start mirroring* and wait for *Package ready*.
+
+Expected result: *Package ready* at 100%. The job read the images through the builder's blob
+cache and pushed them to Quay; the API read-back below confirms the target.
+
+video::{videos}/04-02-ui.mp4[width=720,opts=controls]
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api GET /mirror/jobs | jq -c '[.[] | select(.registry_url != "")][0] | {status, registry_url}'
+----
+
+Expected result: `"status":"succeeded"` and `"registry_url"` is `<builder>:8443/owh`.
+
+== Exercise 3: Verify every image by digest
+
+[source,bash,role="execute",subs="attributes+"]
+----
+Q=$(hostname -f):8443/owh; AUTH=--authfile=$HOME/.config/containers/auth.json
+skopeo list-tags $AUTH docker://$Q/redhat/redhat-operator-index | jq -c .Tags
+for t in v4.22 $(skopeo list-tags $AUTH docker://$Q/redhat/redhat-operator-index | jq -r ".Tags[] | select(test(\"-\"))"); do echo "$t $(skopeo inspect $AUTH --format "{{.Digest}}" docker://$Q/redhat/redhat-operator-index:$t)"; done
+----
+
+Expected result: the catalog has two tags, `v4.22` and `v4.22-2030b6da34d0`, and both resolve to
+the same digest, `sha256:2030b6da34d0…`. The pin tag is the first 12 hex digits of that digest.
+
+Every image in `digest-lock.json` must resolve in Quay by the same digest:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+tar -xzOf sno422-base.tar.gz digest-lock.json | jq -r "keys[]" > refs.txt; wc -l < refs.txt
+ok=0; bad=0; while read -r ref; do r=$(sed -E "s/:[^/@]+@/@/" <<< "${ref#*/}"); if skopeo inspect $AUTH --raw "docker://$Q/$r" >/dev/null 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); echo "MISSING $r"; fi; done < refs.txt; echo "present=$ok missing=$bad"
+----
+
+Expected result: `12`, then `present=12 missing=0`.
+
+TIP: The `sed` drops a tag that sits next to a digest (`name:v1.21.1@sha256:…`); `skopeo` refuses
+references that carry both.
+
+Negative control, a digest that was never pushed:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+out=$(skopeo inspect $AUTH --raw docker://$Q/cert-manager/cert-manager-operator-rhel9@sha256:$(printf "%064d" 0) 2>&1); echo "exit=$? ${out##*: }"
+----
+
+Expected result: `exit=2 manifest unknown`. Quay serves the exact digests owh pushed and nothing else.
+
+video::{videos}/04-03-verify.mp4[width=720,opts=controls]
+
+== Exercise 4: Turn on Quay's proxy cache
+
+[source,bash,role="execute",subs="attributes+"]
+----
+CFG=/srv/quay/quay-config/config.yaml; sudo sed -i "/^FEATURE_PROXY_CACHE:/d" $CFG && echo "FEATURE_PROXY_CACHE: true" | sudo tee -a $CFG
+sudo systemctl restart quay-app
+until curl -sf https://$(hostname -f):8443/health/instance >/dev/null; do sleep 5; done; curl -s https://$(hostname -f):8443/health/instance | jq -c .data.services
+----
+
+Expected result: `FEATURE_PROXY_CACHE: true` is added to the configuration and, after the restart,
+every Quay service reports `true` again.
+
+video::{videos}/04-04-proxy-enable.mp4[width=720,opts=controls]
+
+Now create the organization in the Quay UI at `https://<builder>:8443`:
+
+. Sign in as `owh` with the password from `~/.config/owh/quay-password`.
+. Open `/organizations/new/`, enter `rh-proxy` as *Organization name*, and click *Create Organization*.
+. Open the organization's settings (`/organization/rh-proxy/?tab=settings`) and find *Proxy Cache*.
+. Set *Remote Registry* to `registry.redhat.io`, and *Remote Registry Username* and *Remote Registry Password* to the `registry.redhat.io` credentials from your pull secret. Leave *Expiration* at `86400`.
+. Click *Save*.
+
+Expected result: the settings save without an error, which means Quay logged in to
+`registry.redhat.io` with those credentials. The video masks both credential fields.
+
+NOTE: Open the Quay UI by its real host name (`<builder>:8443`, the `SERVER_HOSTNAME` that
+mirror-registry configured). Through another name or `localhost`, sign-in fails and Quay's
+redirects drop the port.
+
+video::{videos}/04-04-ui.mp4[width=720,opts=controls]
+
+== Exercise 5: Pull through the proxy and warm it
+
+Ask the proxy for every `registry.redhat.io` image in the package:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+Q=$(hostname -f):8443; AUTH=--authfile=$HOME/.config/containers/auth.json
+tar -xzOf sno422-base.tar.gz digest-lock.json | jq -r "keys[] | select(startswith(\"registry.redhat.io/\"))" | sed -E "s/:[^/@]+@/@/" > rh-refs.txt; wc -l < rh-refs.txt
+ok=0; bad=0; while read -r ref; do if skopeo inspect $AUTH --raw "docker://$Q/rh-proxy/${ref#registry.redhat.io/}" >/dev/null 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAILED $ref"; fi; done < rh-refs.txt; echo "cached=$ok failed=$bad"
+----
+
+Expected result: `12`, then `cached=12 failed=0`. Each image is now served by Quay under `rh-proxy/`.
+
+Pull one image's layers too, and compare digests:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+REF=$(grep cert-manager-operator-rhel9 rh-refs.txt | head -1); rm -rf /tmp/pt; time skopeo copy -q $AUTH "docker://$Q/rh-proxy/${REF#registry.redhat.io/}" dir:/tmp/pt && du -sh /tmp/pt
+skopeo inspect $AUTH --format "{{.Digest}}" "docker://$Q/rh-proxy/${REF#registry.redhat.io/}"; echo "${REF#*@}"
+----
+
+Expected result: about `65M` of layers arrive in a few seconds, and the two digests printed are
+identical (`sha256:0433eb37…`). The proxy returned Red Hat's image unchanged.
+
+Negative control:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+out=$(skopeo inspect $AUTH --raw docker://$Q/rh-proxy/cert-manager/no-such-image:latest 2>&1); echo "exit=$? ${out##*: }"
+----
+
+Expected result: `exit=1 repository not found`. The proxy can serve only what its upstream has.
+
+A cluster that can reach this Quay would use the proxy with an IDMS like the one below. It is
+shown here and not applied, because this lab's cluster is fully disconnected.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+cat <<YAML
+apiVersion: config.openshift.io/v1
+kind: ImageDigestMirrorSet
+metadata:
+  name: rh-proxy
+spec:
+  imageDigestMirrors:
+  - source: registry.redhat.io
+    mirrors:
+    - $Q/rh-proxy
+YAML
+----
+
+Expected result: the manifest prints with your builder's host name in `mirrors`.
+
+video::{videos}/04-05-proxy-warm.mp4[width=720,opts=controls]
+
+== Evidence checkpoint
+
+Before continuing, verify that you can answer:
+
+* What proves the pin tag and the version tag are the same catalog?
+* Why can owh not push into `rh-proxy`?
+* A cluster uses the proxy IDMS and the full Red Hat catalog. What could it try to install that would fail?
+
+.Answer key
+[%collapsible]
+====
+* `skopeo inspect` returns the same digest for `v4.22` and `v4.22-2030b6da34d0`.
+* A proxy cache organization is read-only for pushes; Quay fills it only from its upstream.
+* Anything the upstream no longer has, or anything that needs a registry the proxy does not cover (for example `quay.io` images). An owh catalog lists only what was shipped.
+====
+
+Proceed to xref:06-module-05-disconnected.adoc[Module 5: Fully disconnected Quay].

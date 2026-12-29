@@ -1,0 +1,177 @@
+= Module 2: Install owh
+:navtitle: Module 2: Install owh
+
+A mirroring tool holds your Red Hat pull secret and decides what reaches production clusters,
+so how it is installed matters as much as what it does. The customer question: *can we run this
+on a plain RHEL host, with the pull secret protected and read-only users unable to change
+anything?*
+
+In this module you install owh on a fresh RHEL 10 builder, upload the pull secret, prove it is
+stored encrypted, prove a viewer is refused, and load the operator catalogs.
+
+.New to these terms?
+[%collapsible]
+====
+* *Pull secret* — the JSON file of registry credentials from console.redhat.com that lets you pull Red Hat images.
+* *Rootless podman* — containers run as your user, not root; systemd user units (quadlets) keep them running.
+* *Catalog (index image)* — an image listing every operator, channel and bundle for one OpenShift version.
+* *Viewer role* — an owh user who can read everything and change nothing.
+====
+
+== Technical context
+
+`infra/builder/setup.sh` prepares the host: a TLS registry on port 5000 (with its own CA,
+trusted system-wide), PostgreSQL on `127.0.0.1:5432`, the pull secret merged into podman's auth
+file, and an `oc-mirror` wrapper. It finishes with self-checks. `owh/run.sh` builds the owh image
+(`localhost/owh`), applies database migrations, generates the admin password and the master key
+into `~/.config/owh` (mode `0600`), and starts two containers from the same image: `owh-serve`
+(API and UI) and `owh-worker` (jobs).
+
+The pull secret is uploaded through the API and stored in PostgreSQL encrypted with AES-GCM
+under the master key; the API only ever returns the registry names.
+
+== Learning objectives
+
+* Install owh's dependencies and owh itself on RHEL 10 with two scripts.
+* Prove the admin login works and a wrong password is refused.
+* Prove the pull secret is encrypted at rest and a viewer cannot create anything.
+* Load the operator catalogs and find an operator in the UI.
+
+== Exercise 1: Put the owh source on the builder
+
+Copy the source from your workstation's checkout. A `git clone` on the builder works the same
+way if the builder has access to the repository.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+git log --oneline -1
+rsync -az --exclude .git --exclude node_modules --exclude target ./ builder:operator-warehouse/
+ssh builder 'cat /etc/redhat-release; ls operator-warehouse'
+----
+
+Expected result: the builder reports `Red Hat Enterprise Linux release 10.3 (Coughlan)` and the
+copy contains `owh`, `frontend`, `infra` and `Makefile`. The commit you copied (`99ac497` in the
+video) is the version the rest of the guide runs.
+
+video::{videos}/02-01-source.mp4[width=720,opts=controls]
+
+== Exercise 2: Prepare the builder
+
+The pull secret must already be at `~/.config/owh/pull-secret.json` with mode `0600`. Only its
+registry names are ever printed.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+stat -c "%a %n" ~/.config/owh/pull-secret.json
+jq -r '.auths | keys[]' ~/.config/owh/pull-secret.json
+bash operator-warehouse/infra/builder/setup.sh 2>&1 | grep -vE "^(Copying|Writing|Storing|Getting)"
+systemctl --user --no-pager list-units "owh-*" --plain --no-legend
+----
+
+Expected result: 17 lines starting with `ok`, including `pull secret authenticates to
+registry.redhat.io`, `postgres listens on 127.0.0.1:5432 only`, `wrong password rejected` and
+`registry container cannot see the CA key`, then `phase-0 stack ready`. Both
+`owh-postgres.service` and `owh-registry.service` are `loaded active running`.
+
+In short: the host is ready, and the script checked its own work, including the failure cases.
+
+video::{videos}/02-02-setup.mp4[width=720,opts=controls]
+
+== Exercise 3: Build and start owh
+
+[source,bash,role="execute",subs="attributes+"]
+----
+cd ~/operator-warehouse && ./owh/run.sh 2>&1 | grep -vE "^(STEP|-->|Copying|Writing|Storing|Getting| )" | tail -15; cd ~
+podman ps --format "{{.Names}}\t{{.Status}}"
+----
+
+Expected result: `migrations applied`, `user admin (admin) saved` and `owh is up:
+http://localhost:8080`. `podman ps` lists `owh-registry`, `owh-postgres`, `owh-serve` and
+`owh-worker`, all `Up`.
+
+The rest of the guide calls the API with a small helper. It logs in as admin with the generated
+password and never prints it:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+mkdir -p ~/.local/bin && cp operator-warehouse/infra/guide/owh-api ~/.local/bin/ && cat ~/.local/bin/owh-api
+owh-api GET /clusters; echo
+curl -s -o /dev/null -w '%\{http_code}\n' localhost:8080/api/v1/auth/login -H content-type:application/json -d '{"username":"admin","password":"wrong-password"}'
+----
+
+Expected result: `owh-api GET /clusters` returns `[]` (an authenticated, empty list), and the
+login with a wrong password returns `401`.
+
+video::{videos}/02-03-run.mp4[width=720,opts=controls]
+
+== Exercise 4: Store the pull secret, prove the roles, load catalogs
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api PUT /settings/pull-secret @$HOME/.config/owh/pull-secret.json | jq .
+podman exec owh-postgres psql -U owh -d owh -tAc "select key, length(value), position('auths'::bytea in value) as found from settings"
+----
+
+Expected result: the API answers `"configured": true` and lists only registry names. The database
+row is `pull_secret|2763|0`: the value is stored, and the text `auths`, which every pull secret
+contains, is found at position `0`, meaning not at all, because the bytes are encrypted.
+
+Now the negative control: create a viewer and try to register a cluster with it.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+openssl rand -base64 18 > ~/.config/owh/viewer-password && chmod 600 ~/.config/owh/viewer-password
+podman exec -i owh-serve owh user --role viewer viewer < ~/.config/owh/viewer-password
+VTOKEN=$(jq -n --rawfile pw ~/.config/owh/viewer-password '{username:"viewer",password:($pw|rtrimstr("\n"))}' | curl -sf localhost:8080/api/v1/auth/login -H content-type:application/json -d @- | jq -r .access_token)
+curl -s -w ' HTTP %\{http_code}\n' -X POST localhost:8080/api/v1/clusters -H "authorization: Bearer $VTOKEN" -H content-type:application/json -d '{"name":"nope"}'
+----
+
+Expected result: `user viewer (viewer) saved`, then `{"error":"requires the admin role"} HTTP 403`.
+The viewer logged in successfully; the refusal is about the role, not the password.
+
+Load the catalogs as a job. In this lab that is five indexes: `redhat-operator-index` for
+4.20, 4.22 and 5.0, and `certified-operator-index` for 4.22 and 5.0.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api POST /catalog/sync | jq -c .
+sleep 20; owh-api GET /catalog/sync | jq -c .
+----
+
+Expected result: a `job_id`, then the five catalogs, each with `"error":null` and a `pinned`
+reference by digest (for example `certified-operator-index@sha256:0a47…`). The pin is the exact
+catalog content owh read; later packages filter that content, not whatever the tag points at today.
+
+video::{videos}/02-04-secret-roles.mp4[width=720,opts=controls]
+
+== Exercise 5: Find an operator in the UI
+
+From your workstation, open a tunnel (`ssh -L 8080:localhost:8080 builder`) and browse to
+`http://localhost:8080`.
+
+. Sign in as `admin` with the password from `~/.config/owh/admin-password`.
+. Open *Settings*: the pull secret shows as configured, with registry names only.
+. Open *Operator Catalog* and type `cert-manager` in *Search operators…*.
+
+Expected result: *cert-manager Operator for Red Hat OpenShift* appears with its channels and the
+OpenShift versions it supports. The UI reads the same PostgreSQL data the sync just loaded.
+
+video::{videos}/02-05-ui.mp4[width=720,opts=controls]
+
+== Evidence checkpoint
+
+Before continuing, verify that you can answer:
+
+* Which file holds the admin password, and who can read it?
+* What proves the pull secret is encrypted in the database, rather than only hidden by the API?
+* Why does the viewer's `403` prove more than a wrong password's `401`?
+
+.Answer key
+[%collapsible]
+====
+* `~/.config/owh/admin-password`, mode `0600`: only the builder user (and root).
+* The stored value does not contain the bytes `auths`, which every plaintext pull secret contains.
+* The viewer authenticated (it got a token); the API then refused the action because of the role.
+====
+
+Proceed to xref:04-module-03-package.adoc[Module 3: Build a package].

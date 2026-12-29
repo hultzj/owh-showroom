@@ -1,7 +1,7 @@
 ---
 site:
-  title: "CHANGE-ME lab title"
-  url: https://CHANGE-ME.github.io/CHANGE-ME
+  title: "Operator Warehouse guide"
+  url: https://hultzj.github.io/owh-showroom
   start_page: modules::index.adoc
 
 content:

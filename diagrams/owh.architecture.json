@@ -1,0 +1,319 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Operator Warehouse (owh) architecture",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "viewBox": [
+      1330,
+      785
+    ]
+  },
+  "components": [
+    {
+      "id": "rh",
+      "type": "external",
+      "label": "Red Hat registries",
+      "sublabel": "registry.redhat.io \u00b7 quay.io",
+      "pos": [
+        30,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "+ Cincinnati graph"
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "owh serve",
+      "sublabel": "API + UI :8080",
+      "pos": [
+        302,
+        110
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "owh worker",
+      "sublabel": "mirror \u00b7 sync \u00b7 triage",
+      "pos": [
+        302,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "diagnoses \u2192 Slack"
+    },
+    {
+      "id": "pg",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "jobs \u00b7 catalogs \u00b7 packages",
+      "pos": [
+        302,
+        540
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Blob store",
+      "sublabel": "content-addressed cache",
+      "pos": [
+        574,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "cquay",
+      "type": "cloud",
+      "label": "Connected Quay",
+      "sublabel": "owh pushes directly",
+      "pos": [
+        846,
+        110
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "proxy",
+      "type": "cloud",
+      "label": "Quay proxy cache",
+      "sublabel": "org \u2192 registry.redhat.io",
+      "pos": [
+        846,
+        650
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "pkg",
+      "type": "messagebus",
+      "label": "Package tar.gz",
+      "sublabel": "base or delta",
+      "pos": [
+        846,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "hydrate",
+      "type": "backend",
+      "label": "owh mirror",
+      "sublabel": "--from file://",
+      "pos": [
+        1118,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "dquay",
+      "type": "cloud",
+      "label": "Disconnected Quay",
+      "sublabel": "mirror-registry",
+      "pos": [
+        1118,
+        514
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "ocp",
+      "type": "cloud",
+      "label": "OpenShift cluster",
+      "sublabel": "IDMS + pinned catalog",
+      "pos": [
+        1118,
+        698
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Connected: RHEL builder",
+      "wraps": [
+        "ui",
+        "worker",
+        "pg",
+        "store"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Air-gapped site",
+      "wraps": [
+        "hydrate",
+        "dquay",
+        "ocp"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "fetch",
+      "from": "rh",
+      "to": "worker",
+      "label": "fetch by digest",
+      "variant": "emphasis",
+      "labelAt": [
+        251,
+        357
+      ]
+    },
+    {
+      "id": "queue",
+      "from": "ui",
+      "to": "worker",
+      "label": "queue jobs",
+      "labelAt": [
+        425,
+        252
+      ]
+    },
+    {
+      "id": "state",
+      "from": "worker",
+      "to": "pg",
+      "label": "state",
+      "labelAt": [
+        413,
+        467
+      ]
+    },
+    {
+      "id": "cache",
+      "from": "worker",
+      "to": "store",
+      "label": "cache",
+      "variant": "emphasis"
+    },
+    {
+      "id": "export",
+      "from": "store",
+      "to": "pkg",
+      "label": "export",
+      "variant": "emphasis"
+    },
+    {
+      "id": "push-connected",
+      "from": "store",
+      "to": "cquay",
+      "label": "push (connected)",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "pull-through",
+      "from": "rh",
+      "to": "proxy",
+      "label": "pull-through",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "left",
+      "via": [
+        [
+          115,
+          682
+        ]
+      ]
+    },
+    {
+      "id": "carry",
+      "from": "pkg",
+      "to": "hydrate",
+      "label": "carry",
+      "variant": "dashed"
+    },
+    {
+      "id": "hydrate-push",
+      "from": "hydrate",
+      "to": "dquay",
+      "label": "push",
+      "labelAt": [
+        1229,
+        454
+      ]
+    },
+    {
+      "id": "cluster-pull",
+      "from": "dquay",
+      "to": "ocp",
+      "label": "pull",
+      "variant": "emphasis",
+      "labelAt": [
+        1229,
+        638
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Connected side",
+      "items": [
+        "owh serve: REST API and React UI",
+        "owh worker: PostgreSQL job queue; blob cache by digest",
+        "Pull failures triaged (rules + optional LLM), sent to Slack"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Three ways out",
+      "items": [
+        "Push straight to a connected Quay",
+        "Quay proxy-cache org pulls through from Red Hat",
+        "Package tar.gz; a delta leaves out blobs the parent pushed"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Air-gapped side",
+      "items": [
+        "owh mirror --from file:// hydrates Quay",
+        "Cluster resources: IDMS, CatalogSource pinned by digest",
+        "The cluster pulls only from the disconnected Quay"
+      ]
+    }
+  ]
+}

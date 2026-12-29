@@ -1,0 +1,7 @@
+[gate]
+checks = [
+  { name = "build",    cmd = "rm -rf www && npm run --silent build" },
+  { name = "commands", cmd = "bash scripts/check-commands.sh" },
+  { name = "lab",      cmd = "bash scripts/check-lab.sh --draft" },
+  { name = "tests",    cmd = "bash tests/scan_test.sh && bash tests/mirror_registry_line_test.sh && bash tests/proxy_cache_flag_test.sh && bash tests/videos_test.sh && bash tests/owh_paths_test.sh --tracked && ~/.venvs/owh-rec/bin/python tests/ui_secret_test.py" },
+]
