@@ -1,0 +1,241 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Base and delta packages",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "viewBox": [
+      1080,
+      560
+    ],
+    "legend": {
+      "entries": {
+        "emphasis": {
+          "label": "day 1: base"
+        },
+        "default": {
+          "label": "day 2: delta"
+        },
+        "dashed": {
+          "label": "carried on media"
+        },
+        "database": {
+          "label": "store / record"
+        }
+      }
+    }
+  },
+  "stages": [
+    {
+      "label": "Select"
+    },
+    {
+      "label": "Fetch"
+    },
+    {
+      "label": "Package"
+    },
+    {
+      "label": "Carry"
+    },
+    {
+      "label": "Hydrate"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "day1",
+      "type": "frontend",
+      "label": "Day 1 selection",
+      "sublabel": "cert-manager · NMState",
+      "stage": 0,
+      "row": 0,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "day2",
+      "type": "frontend",
+      "label": "Day 2 selection",
+      "sublabel": "+ Loki Operator",
+      "stage": 0,
+      "row": 2,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Blob store",
+      "sublabel": "each blob fetched once",
+      "stage": 1,
+      "row": 1,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "base",
+      "type": "messagebus",
+      "label": "Base package",
+      "sublabel": "every blob",
+      "stage": 2,
+      "row": 0,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "record",
+      "type": "database",
+      "label": "package_blobs",
+      "sublabel": "blobs of every package",
+      "stage": 2,
+      "row": 1,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "delta",
+      "type": "messagebus",
+      "label": "Delta package",
+      "sublabel": "only blobs not in parent",
+      "stage": 2,
+      "row": 2,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "media1",
+      "type": "external",
+      "label": "Media, day 1",
+      "sublabel": "base tar.gz",
+      "stage": 3,
+      "row": 0,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "media2",
+      "type": "external",
+      "label": "Media, day 2",
+      "sublabel": "delta tar.gz",
+      "stage": 3,
+      "row": 2,
+      "width": 144,
+      "height": 60
+    },
+    {
+      "id": "dquay",
+      "type": "cloud",
+      "label": "Disconnected Quay",
+      "sublabel": "owh mirror pushes",
+      "stage": 4,
+      "row": 1,
+      "width": 144,
+      "height": 60
+    }
+  ],
+  "flows": [
+    {
+      "id": "f-day1",
+      "from": "day1",
+      "to": "store",
+      "label": "resolve + fetch",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-day2",
+      "from": "day2",
+      "to": "store",
+      "label": "fetch new blobs"
+    },
+    {
+      "id": "f-base",
+      "from": "store",
+      "to": "base",
+      "label": "export base",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-delta",
+      "from": "store",
+      "to": "delta",
+      "label": "export delta"
+    },
+    {
+      "id": "f-rec",
+      "from": "base",
+      "to": "record",
+      "label": "record blobs",
+      "labelAt": [
+        530,
+        214
+      ],
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-skip",
+      "from": "record",
+      "to": "delta",
+      "label": "skip parent blobs",
+      "labelAt": [
+        530,
+        328
+      ]
+    },
+    {
+      "id": "f-m1",
+      "from": "base",
+      "to": "media1",
+      "label": "carry",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-m2",
+      "from": "delta",
+      "to": "media2",
+      "label": "carry",
+      "variant": "dashed"
+    },
+    {
+      "id": "f-h1",
+      "from": "media1",
+      "to": "dquay",
+      "label": "push first",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f-h2",
+      "from": "media2",
+      "to": "dquay",
+      "label": "push; check parent blobs exist"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Base",
+      "items": [
+        "Carries every blob for the selected operators",
+        "owh records each blob it holds, per target registry"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Delta",
+      "items": [
+        "Leaves out blobs its parent already delivered to the same registry",
+        "Still carries a full digest-lock.json and a catalog of all operators",
+        "Its own blobs are recorded too, so it can parent the next delta"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Far side",
+      "items": [
+        "owh mirror pushes the blobs it has, checks the rest already exist",
+        "If a left-out blob is missing there, it stops with an error"
+      ]
+    }
+  ]
+}
