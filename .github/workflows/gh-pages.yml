@@ -27,12 +27,14 @@ jobs:
       - run: npm run build
       - name: lab contract (strict; red until every step is verified live)
         run: bash scripts/check-lab.sh
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: www
+  # Publishing is opt-in: enable GitHub Pages and set the repo variable PAGES_ENABLED=true.
+  # Pages on a private repo can be public, so it stays off until the owner turns it on.
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'
     needs: build
     permissions:
       pages: write
