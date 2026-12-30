@@ -4,7 +4,8 @@
 Before you install anything, know where each image goes and which part of owh is
 responsible for it. Every later module exercises one path through this diagram.
 
-image::owh-architecture.png[Operator Warehouse architecture: Red Hat registries feed the owh worker on a connected RHEL builder; the worker caches blobs, records state in PostgreSQL and leaves by three paths (a push to a connected Quay, a Quay proxy cache, or a package carried to an air-gapped site where owh mirror pushes it into a disconnected Quay that the OpenShift cluster pulls from)]
+.The connected side, the three ways out (A, B, C), and the air-gapped site.
+image::owh-architecture.png["Operator Warehouse architecture. On the connected side, owh serve and owh worker share PostgreSQL, and the worker fetches images by digest from the Red Hat registries into a blob store. Three ways out: A, push to the connected Quay; B, its proxy-cache organization pulls through from registry.redhat.io; C, a package carried on media to the air-gapped site, where owh mirror pushes it into the disconnected Quay that the OpenShift cluster pulls from.",link=self]
 
 == Control questions
 
@@ -104,6 +105,9 @@ cluster resources and install the NMState operator. The node itself proves it ha
 === 6. Day 2: add operators
 
 Add the Loki Operator, build a delta package against the base, and compare what is shipped.
+
+.Day 1 ships a base package with every blob; day 2 ships a delta without the blobs its parent already delivered.
+image::owh-delta-packages.png["Base and delta packages. Day 1: the base package carries every blob, and owh records each one. Day 2, after adding Loki: the delta skips the blobs recorded for its parent. Both are carried on media; the base is pushed first, and the delta push checks that the parent blobs exist.",link=self]
 
 == Interpretation guardrails
 
