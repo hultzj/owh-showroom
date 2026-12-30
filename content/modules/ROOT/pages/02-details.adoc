@@ -19,9 +19,8 @@ command on the host its exercise names.
 | A checkout of the `operator-warehouse` repository on your workstation or the builder. Besides
 owh itself (`owh/`, `frontend/`), the guide uses its scripts `infra/builder/setup.sh`,
 `owh/run.sh`, `infra/guide/owh-api` (API helper) and `infra/guide/webhook-catcher.py` (Slack
-stand-in). The `infra/guide/` helpers and the split registry fields in *Run Mirror* are in
-hultzj/operator-warehouse pull request #4 (branch `feat/guide-helpers`); use that branch until it is merged.
-The videos were recorded from that code on top of commit `99ac497`.
+stand-in). Use `main` at or after merge commit `b29ce14`, which added the `infra/guide/` helpers and
+the split registry fields in *Run Mirror*. The videos were recorded from that code.
 
 | Your Red Hat pull secret
 | Downloaded from console.redhat.com, saved on the builder as `~/.config/owh/pull-secret.json`
