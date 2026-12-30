@@ -1,36 +1,125 @@
 = Cleanup
 :navtitle: Cleanup
 
-== Remove what you created
+Remove what this guide added, in reverse order. Look at each target before you delete it.
 
-// Participant-created resources only; the GitOps-managed prerequisites stay.
+== On the cluster
+
+Run this on the disconnected host (`{disc_host}`). List what the guide installed:
+
 [source,bash,role="execute",subs="attributes+"]
 ----
-CHANGE-ME
+export KUBECONFIG={kubeconfig}; oc get sub -n openshift-nmstate; oc get sub -n openshift-operators-redhat
 ----
 
-Expected result: CHANGE-ME
-// UNVERIFIED
+Expected result: `kubernetes-nmstate-operator` (channel `stable`) and `loki-operator` (channel `stable-6.7`),
+both from `{catalog_source}`. If either is missing, its lines below are no-ops.
 
-== Remove the lab environment (whoever deployed it)
+WARNING: Deleting a Subscription and CSV removes the operator. Do this only on a cluster where
+nothing else depends on NMState or Loki, and where no `NMState` or `LokiStack` instance is left
+(`oc get nmstate; oc get lokistack -A` prints `No resources found`).
 
-Only the person who ran the bootstrap, or the RHDP order, removes the
-environment. From a cluster-admin shell in a checkout of this repository,
-first look at what the teardown will
-delete. Every Application listed goes, along with everything it created:
-
-[source,bash,subs="attributes+"]
+[source,bash,role="execute",subs="attributes+"]
 ----
-make -C automation status
-oc get namespace {lab_namespace} {showroom_namespace}
-----
-
-Then delete it and confirm the namespaces are gone:
-
-[source,bash,subs="attributes+"]
-----
-make -C automation teardown
-oc get namespace {lab_namespace} {showroom_namespace}
+oc delete sub -n openshift-operators-redhat loki-operator --ignore-not-found
+oc delete csv -n openshift-operators-redhat -l operators.coreos.com/loki-operator.openshift-operators-redhat --ignore-not-found
+oc delete ns openshift-operators-redhat --ignore-not-found --timeout=5m
+oc delete sub -n openshift-nmstate kubernetes-nmstate-operator --ignore-not-found
+oc delete csv -n openshift-nmstate -l operators.coreos.com/kubernetes-nmstate-operator.openshift-nmstate --ignore-not-found
+oc delete ns openshift-nmstate --ignore-not-found --timeout=5m
+oc get ns openshift-nmstate openshift-operators-redhat
 ----
 
-The last command reports both namespaces `NotFound` once deletion completes.
+Expected result: each Subscription, CSV (`loki-operator.v6.7.2`, `kubernetes-nmstate-operator.4.22.0-…`) and
+namespace reports `deleted`, and the last command prints `NotFound` for both namespaces.
+
+The CatalogSource, ClusterCatalog and IDMS stay: cert-manager still installs and updates from them.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+oc get csv -A -l '!olm.copiedFrom' -o custom-columns=NAMESPACE:.metadata.namespace,CSV:.metadata.name,PHASE:.status.phase; oc get catalogsource -n openshift-marketplace
+----
+
+Expected result: only `cert-manager-operator.v1.21.1` (and OLM's own `packageserver`) as `Succeeded`, and
+`{catalog_source}` still listed.
+
+Remove the files you carried to the disconnected host:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+rm -rf ~/m5 ~/m6 ~/m6.log ~/sno422-*.tar.gz*; ls -d ~/m5 ~/m6 ~/sno422-* 2>&1
+----
+
+Expected result: `ls` reports `No such file or directory` for each.
+
+video::{videos}/90-01-cluster.mp4[width=720,opts=controls]
+
+== In the connected Quay
+
+. Sign in to `https://<builder>:8443` as `owh`, open `/organization/rh-proxy/?tab=settings`.
+. Next to *Delete organization*, click *Begin deletion*.
+. Type `rh-proxy` in *Enter namespace here*. *Delete organization* stays disabled until the name matches; click it.
+
+Expected result: `/organization/rh-proxy/` then shows *Organization not found*, and `/user/owh/` still lists
+the repositories owh pushed in Module 4 (`redhat/redhat-operator-index`, `cert-manager/…`, `openshift4/…`).
+
+video::{videos}/90-02-ui.mp4[width=720,opts=controls]
+
+To remove the connected Quay entirely, list what mirror-registry runs first:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+sudo systemctl list-units 'quay-*' --no-legend
+----
+
+Expected result: `quay-app.service`, `quay-pod.service` and `quay-redis.service`. These are what
+the uninstall below removes, together with `/srv/quay`.
+
+Run the uninstall the same way you ran the install: as root, from inside `mirror-registry/`.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+(cd mirror-registry && sudo ./mirror-registry uninstall --quayRoot /srv/quay --autoApprove) 2>&1 | grep -oE "level=(info|error) msg=.*" | tail -2
+sudo rm -f /etc/pki/ca-trust/source/anchors/connected-quay.pem && sudo update-ca-trust; sudo systemctl reset-failed 'quay-*' 2>/dev/null; true
+sudo systemctl list-units 'quay-*' --no-legend; sudo podman ps -a --format '{{.Names}}'; ls -d /srv/quay 2>&1
+----
+
+Expected result: the uninstall ends with `level=info msg="Quay uninstalled successfully"`; the last command
+lists no `quay-*` unit and no container, and `ls` reports `/srv/quay`: `No such file or directory`.
+The uninstall prints no Ansible play output unless you add `-v`. Running it a second time ends with
+`level=error msg="An error occurred: exit status 2"`, because there is nothing left to remove.
+
+video::{videos}/90-03-quay.mp4[width=720,opts=controls]
+
+== On the builder
+
+Packages are content-addressed files under the owh store; delete them through the API so the
+database and the files stay consistent:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api GET /packages | jq -r '.[] | "\(.id) \(.name)"'
+----
+
+Expected result: one line per package (`sno422-base`, `sno422-connected`, `sno422-delta-loki`).
+
+[source,bash,role="execute",subs="attributes+"]
+----
+for id in $(owh-api GET /packages | jq -r '.[] | select(.name | startswith("sno422-")) | .id'); do owh-api DELETE /packages/$id; done; owh-api GET /packages | jq -r '.[].name'
+----
+
+Expected result: the final listing prints no `sno422-` package; packages you built for other clusters remain.
+`owh-api` exits non-zero and prints the API's error if a delete fails.
+
+Remove the downloaded files in your home directory:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+rm -rf sno422-*.tar.gz* owh-image.tar.gz refs.txt rh-refs.txt bad-isc.yaml neg.log ~/delta; ls -d sno422-* owh-image.tar.gz ~/delta 2>&1
+----
+
+Expected result: `ls` reports `No such file or directory` for each.
+
+video::{videos}/90-04-packages.mp4[width=720,opts=controls]
+
+Last, stop the AWS instances (builder and lab host) when you are done; they bill while running.

@@ -1,48 +1,57 @@
 = Facilitator Guide
 :navtitle: Facilitator Guide
 
-For facilitators provisioning lab environments ahead of class. Participants
-can skip this page.
+This is a content-only guide: there is no RHDP catalog item or GitOps chart. Participants bring
+the hosts described in xref:02-details.adoc[Prerequisites and Environment], or you build them
+with the scripts in the `operator-warehouse` repository.
 
 == Provision
 
-*RHDP:* order the Field Content CI with this repository's URL and the path
-`automation/argocd` (*Existing Gitops Repo?* checked, then *GitOps Repo*,
-*GitOps Revision* and *GitOps Path*). The order deploys the Showroom guide and
-the lab prerequisites through OpenShift GitOps. When it shows *Running*, the
-guide is at `https://showroom-{showroom_namespace}.<apps domain>` (the order's
-console URL without `console-openshift-console.`); log in to `oc` as the
-order's `admin` user.
+The environment the videos were recorded on, all in one AWS region:
 
-*Any other OpenShift cluster* with OpenShift GitOps installed, from a
-cluster-admin shell in a checkout of this repository:
+[cols="1,2,2",options="header"]
+|===
+| Host | How it was built | Notes
 
-[source,bash]
-----
-make -C automation bootstrap
-make -C automation status
-----
+| Connected builder
+| `infra/aws/builder.sh up` (default `m7i.2xlarge`, RHEL 10, 300 GB)
+| SSH is allowed from the caller's current IP only; re-run `up` when that changes.
 
-Repeat `status` until every Application shows `Synced` and `Healthy`.
+| Disconnected host
+| `NAME=owh-lab INSTANCE_TYPE=c5.metal DISK_GB=800 infra/aws/builder.sh up`, then `infra/lab/lab.sh host`, `registry`, `hydrate` and `cluster` on it
+| Bare metal for libvirt. An isolated libvirt network (no forwarding) gives the cluster VMs a real air gap; only the host's Quay is reachable.
 
-== List the lab in the RHDP community catalog
+| OpenShift cluster
+| `lab.sh cluster sno422 22`: agent-based single-node install from the mirror only
+| OperatorHub default sources disabled.
+|===
 
-Once the lab is verified, open a pull request that adds `catalog-stub.yaml` as
-`catalog/untested/<name>.yaml` in
-link:https://github.com/rhpds/field-sourced-content-template[rhpds/field-sourced-content-template^].
-Moving it to `catalog/tested/` is a separate pull request, after someone syncs
-it on a Field Content cluster.
+WARNING: The bare-metal host costs several US dollars an hour. Stop both hosts when idle
+(`builder.sh stop`); public IPs change after a restart.
 
-== Verify every cluster
+The builder needs SSH access to the disconnected host only to stand in for transfer media (`scp`
+in Modules 5 and 6). Give it its own key, authorized on the disconnected host, and allow SSH from
+the builder's security group.
 
-[source,bash]
-----
-make -C automation verify
-----
+== Verify every environment
 
-Every line must print `PASS`. Fix any `FAIL` before participants arrive.
+Before participants start, run the pre-flight in xref:02-details.adoc[Prerequisites and Environment]
+on both hosts. All of the following must hold:
+
+* The builder reaches the four Red Hat hosts.
+* The pull secret is mode `600`.
+* `disableAllDefaultSources` is `true` on the cluster.
+
+== Recording the videos again
+
+The videos are produced from scripts in `recordings/` of this repository:
+
+* `recordings/rec.sh NAME HOST` runs `recordings/steps/NAME.sh` on a host over SSH under asciinema, then renders an MP4.
+* `recordings/ui.py STEP` records the owh and Quay UI steps with Playwright.
+* `recordings/scan.sh CAST…` must pass on every recording before it is committed. It fails on anything shaped like a credential, and on a missing or empty file.
 
 == Day of class
 
-* Share the Showroom URL: `oc -n {showroom_namespace} get route showroom`.
-* CHANGE-ME
+* Remind participants not to paste their pull secret anywhere, and not to record their screen while filling in the Quay proxy cache credentials.
+* Mirror time depends on bandwidth: the base package in this guide is about 2.9 GB, the delta about 0.7 GB.
+* If a mirror job fails, open it in owh (*Mirror Jobs*): the attempts and the diagnosis usually name the cause (Module 3, Exercise 3).

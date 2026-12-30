@@ -1,5 +1,5 @@
 {
-  "name": "CHANGE-ME-lab",
+  "name": "owh-showroom",
   "private": true,
   "scripts": {
     "build": "antora --fetch --log-failure-level warn site.yml",

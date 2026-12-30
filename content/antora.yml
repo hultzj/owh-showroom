@@ -1,5 +1,5 @@
 name: modules
-title: "CHANGE-ME lab title"
+title: "Operator Warehouse: mirror OpenShift operators to connected and disconnected Quay"
 version: ~
 nav:
   - modules/ROOT/nav.adoc
@@ -16,5 +16,14 @@ asciidoc:
     guid: '%GUID%'
     cluster_domain: 'apps.cluster.example.com'
     # Lab attributes: every name or version used on more than one page.
-    lab_namespace: 'CHANGE-ME'
-    showroom_namespace: 'showroom'
+    cluster: 'sno422'
+    ocp_version: '4.22'
+    disc_registry: 'registry.owh.internal:8443'
+    catalog_source: 'cs-redhat-operator-index-v4-22'
+    # Lab-specific values used in commands; 02-details lists them for readers to replace.
+    kubeconfig: '~/lab/sno422/install/auth/kubeconfig'
+    disc_authfile: '~/.config/lab/pull-secret.json'
+    node_ip: '192.168.130.22'
+    disc_host: 'lab'
+    # video:: resolves targets under _images/; attachments sit next to it.
+    videos: '../_attachments'

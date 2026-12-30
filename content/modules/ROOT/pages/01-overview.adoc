@@ -1,10 +1,17 @@
-= Architecture and Control Boundaries
-:navtitle: Architecture and Control Boundaries
+= Module 1: Architecture
+:navtitle: Module 1: Architecture
+
+Before you install anything, know where each image goes and which part of owh is
+responsible for it. Every later module exercises one path through this diagram.
+
+image::owh-architecture.png[Operator Warehouse architecture: Red Hat registries feed the owh worker on a connected RHEL builder; the worker caches blobs, records state in PostgreSQL and leaves by three paths (a push to a connected Quay, a Quay proxy cache, or a package carried to an air-gapped site where owh mirror pushes it into a disconnected Quay that the OpenShift cluster pulls from)]
 
 == Control questions
 
-// The questions a customer asks before adopting this; each module answers one with evidence.
-* *CHANGE-ME?*
+* *Can a disconnected cluster install exactly the operators we chose, and nothing it cannot pull?* Modules 3 and 5.
+* *Can the same tool feed a registry we reach directly, and one we can only reach with a USB disk?* Modules 4 and 5.
+* *When a pull fails, do we find out why without reading logs?* Module 3.
+* *When we add an operator later, do we ship everything again?* Module 6.
 
 == The stack
 
@@ -12,24 +19,100 @@
 |===
 | Layer | Component | Responsibility
 
-| CHANGE-ME
-| CHANGE-ME
-| CHANGE-ME
+| Interface
+| `owh serve` (axum REST API + React UI, port 8080)
+| Login (JWT, admin and viewer roles), clusters and their desired operators, catalog search, jobs, package downloads
+
+| State
+| PostgreSQL
+| Catalogs, operators and bundles; jobs and every image copy attempt; packages and the blobs each one contains; the pull secret, encrypted with AES-GCM
+
+| Work
+| `owh worker` (PostgreSQL job queue)
+| Catalog sync, mirror jobs (resolve, fetch by digest, filter the catalog), packaging, deploys
+
+| Cache
+| Blob store on the builder
+| Content-addressed (`blobs/sha256/…`): each layer is downloaded once, whatever image or package uses it
+
+| Triage
+| Rules, optional OpenAI-compatible LLM, Slack webhook
+| Classify each failed copy (auth, not found, network, …), diagnose the job, post the diagnosis
+
+| Registry
+| Quay (mirror-registry)
+| Connected: owh pushes directly. Proxy cache: an organization pulls through from `registry.redhat.io`. Disconnected: filled from a package
+
+| Cluster
+| OpenShift {ocp_version}
+| Pulls through an ImageDigestMirrorSet (IDMS) and a CatalogSource pinned by digest
 |===
 
-== CHANGE-ME the one distinction to understand
+== Three ways out, one distinction
 
-CHANGE-ME
+owh always ends a mirror job with the same three artefacts: the images (by digest), a
+filtered catalog that lists only the chosen operators, and the cluster resources that point
+OpenShift at them. What differs is how they reach the registry:
+
+[cols="1,2,2,2",options="header"]
+|===
+| Path | Who moves the bytes | When to use it | Module
+
+| Connected push
+| owh pushes registry to registry
+| The builder can reach the target Quay
+| 4
+
+| Proxy cache
+| Quay fetches from `registry.redhat.io` on first pull
+| The Quay host is online, clusters are not; you do not need a curated catalog
+| 4
+
+| Package
+| You carry a `tar.gz`; `owh mirror --from file://` pushes it on the far side
+| Nothing crosses the air gap except media
+| 5, 6
+|===
+
+The distinction to be able to explain: a proxy cache serves *whatever is asked for* and
+keeps it for a while, while owh ships *exactly the images in `digest-lock.json`* together with a
+catalog that cannot offer anything else. A cluster on a proxy cache can still see operators
+whose images were never cached. A cluster on an owh catalog cannot.
 
 == Lab progression
 
-=== 1. CHANGE-ME
+=== 2. Install owh
 
-CHANGE-ME
+A fresh RHEL 10 host gets PostgreSQL, a TLS registry and the owh containers. You upload the
+pull secret, prove it is stored encrypted and prove a viewer cannot change anything.
+
+=== 3. Build a package
+
+Register the cluster, add cert-manager and the Kubernetes NMState Operator, run the mirror and
+look inside the package. A job with a missing image shows the triage path end to end.
+
+=== 4. Connected Quay and proxy cache
+
+Install mirror-registry next to owh, push straight into it, and check every digest. Then turn an
+organization into a pull-through cache for `registry.redhat.io`.
+
+=== 5. Fully disconnected Quay
+
+Carry the package and the owh image to the disconnected host, push into its Quay, apply the
+cluster resources and install the NMState operator. The node itself proves it has no internet.
+
+=== 6. Day 2: add operators
+
+Add the Loki Operator, build a delta package against the base, and compare what is shipped.
 
 == Interpretation guardrails
 
-// What the lab does not claim, and the evidence needed before claiming it.
-CHANGE-ME
+* The lab uses one single-node cluster and one mirror-registry. It does not show high
+  availability, Quay geo-replication or production sizing.
+* Only operator images are mirrored. OpenShift release images are out of scope here.
+* Triage runs on rules in this lab. The LLM path exists in owh but is not exercised, so
+  nothing here proves LLM diagnosis quality.
+* The proxy cache is shown working for the images in the package. It is not a curated
+  catalog, and the lab does not apply its IDMS to a cluster.
 
 Continue with xref:02-details.adoc[Prerequisites and Environment].

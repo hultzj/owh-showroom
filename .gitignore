@@ -7,4 +7,7 @@ www/
 # Playwright browser state from the live pass holds session cookies.
 evidence/
 *kubeconfig*
-recordings/casts/*.gif
+recordings/casts/
+diagrams/*.html
+diagrams/*.visual-check.*
+__pycache__/

@@ -1,0 +1,190 @@
+= Module 3: Build a package
+:navtitle: Module 3: Build a package
+
+A disconnected cluster gets only what you ship it, so the list of operators has to turn into an
+exact, checkable set of images. And when one of those images cannot be pulled, someone has to
+find out why before the maintenance window. The customer question: *can we declare what a cluster
+needs and get one verifiable artefact, and are pull failures explained rather than buried?*
+
+In this module you register the cluster, choose two operators, build the base package, see how a
+failed pull is diagnosed and reported, and look inside the package.
+
+.New to these terms?
+[%collapsible]
+====
+* *Bundle* — the image that describes one operator version: its CSV, CRDs and the images it runs.
+* *Filtered catalog* — a copy of the Red Hat index that lists only the chosen operators and channels.
+* *digest-lock.json* — the package's list of every image it contains, each pinned by `sha256` digest.
+* *Base and delta* — a base package holds everything; a delta leaves out blobs an earlier package already delivered (Module 6).
+* *Triage* — owh's classification of each failed image copy, plus a diagnosis of the whole job.
+====
+
+== Technical context
+
+A cluster in owh is a name, an OpenShift version and a list of desired operators with channels.
+*Run Mirror* turns that into an ImageSetConfiguration, resolves every bundle and related image
+from the pinned catalog, downloads each blob once into the builder's content-addressed store, and
+builds a filtered catalog image. The package is a `tar.gz` named by its own `sha256`: the plan
+(`owh-plan.json`), the ImageSetConfiguration, `digest-lock.json`, the blobs, and
+`cluster-resources/` (an ImageDigestMirrorSet, a CatalogSource and a ClusterCatalog pinned by
+digest) written for the registry you name as the package target. PostgreSQL records which blobs
+went into which package, so a later delta knows what to leave out.
+
+Each image copy is recorded as an attempt with an outcome and an error class (`unauthorized`,
+`not_found`, `network`, …). Transient errors are retried. When a job ends with failures, owh
+diagnoses it with rules (or an OpenAI-compatible LLM, if configured) and posts the diagnosis to
+a Slack incoming webhook.
+
+== Learning objectives
+
+* Register a cluster and choose operators and channels in the UI.
+* Build a base package and verify its checksum and contents.
+* Read an image-level failure: its class, the job's diagnosis and the Slack message.
+
+== Exercise 1: Register the cluster and choose operators
+
+In the owh UI:
+
+. Open *Clusters* and click *Register cluster*.
+. Enter `{cluster}` as the name, choose *OCP {ocp_version}* in *Select OCP version*, add a description, and click *Register*.
+. Open *Operator Catalog*, search `cert-manager`, click *Add to cluster* on *cert-manager Operator for Red Hat OpenShift*, choose channel `stable-v1`, and click *Add operator*.
+. Do the same for *Kubernetes NMState Operator* (search `nmstate`) on channel `stable`.
+. Open *Clusters*, then *View* on the `{cluster}` row.
+
+Expected result: the cluster page lists `openshift-cert-manager-operator` on `stable-v1` and
+`kubernetes-nmstate-operator` on `stable`. No kubeconfig is needed: owh only builds for this
+cluster here, it does not connect to it.
+
+video::{videos}/03-01-ui.mp4[width=720,opts=controls]
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api GET /clusters | jq -c '.[] | {name, ocp_version}'
+----
+
+Expected result: `{"name":"{cluster}","ocp_version":"{ocp_version}"}`, the same cluster read back through the API.
+
+== Exercise 2: Build the base package
+
+The cluster is air-gapped, so nothing is pushed now; the package is built *for* the disconnected Quay.
+
+. On the `{cluster}` page, click *Run Mirror*.
+. Set the package name to `sno422-base`.
+. Leave *Push now to (connected registry)* empty. Set *Package for (disconnected registry)* to `{disc_registry}/owh`.
+. Click *Start mirroring* and wait for *Package ready*.
+
+Expected result: the progress bar reaches 100% with *Package ready* and a package ID. The
+*Includes* line names the plan, ImageSetConfiguration, `digest-lock.json`, `README.txt`,
+`cluster-resources/` and `blobs/`. (The final frame of this video still shows the older wording
+of that line; Module 6's video shows the current one.)
+
+video::{videos}/03-02-ui.mp4[width=720,opts=controls]
+
+== Exercise 3: A pull that fails, diagnosed and reported
+
+Slack is optional. owh posts to an incoming webhook; here a small local catcher stands in for
+Slack so you can see the exact message.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+pkill -f webhook-catcher; nohup python3 operator-warehouse/infra/guide/webhook-catcher.py 9099 > ~/slack.log 2>/dev/null &
+(umask 077; echo http://127.0.0.1:9099/hook > ~/.config/owh/slack-webhook)
+(cd operator-warehouse && ./owh/run.sh > /dev/null 2>&1); owh-api GET /settings/integrations | jq -c "{slack, llm}"
+----
+
+Expected result: `{"slack":true,"llm":null}`. Slack is configured, and no LLM is, so the diagnosis
+below comes from rules.
+
+Now a job (raw ImageSetConfiguration, an admin-only feature) that asks for one real image and one
+that does not exist:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+cat > bad-isc.yaml <<YAML
+kind: ImageSetConfiguration
+apiVersion: mirror.openshift.io/v2alpha1
+mirror:
+  additionalImages:
+  - name: registry.redhat.io/ubi9/ubi-minimal:latest
+  - name: registry.redhat.io/ubi9/no-such-image:1.0
+YAML
+JOB=$(jq -n --rawfile isc bad-isc.yaml '{registry_url: "", isc: $isc}' | owh-api POST /mirror/jobs @- | jq -r .id); echo $JOB
+until owh-api GET /mirror/jobs/$JOB | jq -e ".job.status | IN(\"pending\",\"running\") | not" >/dev/null; do sleep 5; done
+owh-api GET /mirror/jobs/$JOB/attempts | jq -r ".[] | [.src, .outcome, .error_class // \"-\", .http_status // \"-\"] | @tsv"
+owh-api GET /mirror/jobs/$JOB | jq "{status: .job.status, diagnosis: .job.diagnosis | {category, root_cause, human_action, analysed_by}}"
+tail -1 ~/slack.log | jq -r ".blocks[] | .text.text // .elements[0].text"
+----
+
+Expected result:
+
+* The attempts show `ubi-minimal:latest  ok` and `no-such-image:1.0  failed  unauthorized  401`.
+* The job status is `partial` (one image arrived), with diagnosis category `auth`, `analysed_by: "rules"`,
+  and a root cause saying `registry.redhat.io` returned 401 although credentials exist, so either
+  they were rejected or the repository does not exist.
+* The Slack message reads `owh mirror job partial: 1 of 2 image(s) failed`, with the failure class,
+  root cause, what to do, and a link to the job.
+
+NOTE: `registry.redhat.io` answers `401`, not `404`, for a repository that does not exist. The
+diagnosis names both possibilities for that reason.
+
+In short: one bad image does not sink the job, and the person on call gets the reason in Slack.
+
+video::{videos}/03-03-triage.mp4[width=720,opts=controls]
+
+== Exercise 4: Look inside the package
+
+Download it the way the UI does, with a one-minute ticket link streamed straight to disk, and
+check it against its name.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+owh-api GET /packages | jq -c ".[] | {name, type, size, checksum: .checksum[0:23]}"
+PKG=$(owh-api GET /packages | jq -r ".[] | select(.name==\"sno422-base\") | .id")
+URL=$(owh-api POST /packages/$PKG/ticket | jq -r .url); curl -s -o sno422-base.tar.gz "http://localhost:8080$URL"; ls -lh sno422-base.tar.gz
+sha256sum sno422-base.tar.gz; owh-api GET /packages/$PKG | jq -r .checksum
+----
+
+Expected result: `sno422-base` is a `base` package of about 2.9 GB (`2892055780` bytes in this
+lab). The `sha256sum` of the downloaded file equals the package checksum
+(`1f6accf2…` here), so the file arrived intact.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+tar -tzf sno422-base.tar.gz | grep -v "^blobs/sha256/." ; tar -tzf sno422-base.tar.gz | grep -c "^blobs/sha256/."
+tar -xzOf sno422-base.tar.gz README.txt
+tar -xzOf sno422-base.tar.gz digest-lock.json | jq -r "keys[]" | head -12
+owh-api GET /packages/$PKG | jq "{blobs, images: (.images | length), catalogs: [.images[] | select(.kind==\"catalog\") | .source]}"
+----
+
+Expected result:
+
+* Besides the blobs (471 entries under `blobs/sha256/`: layers, configs and manifests), the
+  package holds `README.txt`, `owh-plan.json`, `imageset-config.yaml`, `digest-lock.json` and three
+  files in `cluster-resources/`: `idms-owh.yaml`, `cs-redhat-operator-index-v4-22.yaml` and
+  `cc-redhat-operator-index-v4-22.yaml`.
+* The README says to push with `owh mirror --from file://$PWD --to docker://<registry>[/prefix]`
+  and that `cluster-resources/` is written for `{disc_registry}/owh`.
+* `digest-lock.json` lists 12 images: the cert-manager and NMState bundles and operands by digest,
+  and the catalog `redhat-operator-index:v4.22`.
+* PostgreSQL records `"included": 372` blobs (2,935,600,586 bytes), `"skipped": 0`, 12 images and
+  one catalog. That record is what the delta in Module 6 subtracts from.
+
+video::{videos}/03-04-inspect.mp4[width=720,opts=controls]
+
+== Evidence checkpoint
+
+Before continuing, verify that you can answer:
+
+* What two things prove the downloaded package is the one owh built?
+* Why is the failed job `partial` and not `failed`?
+* Where would you look to see which images a package contains, without unpacking the blobs?
+
+.Answer key
+[%collapsible]
+====
+* The file's `sha256sum` equals the package checksum, which is also its name on the builder.
+* One of the two images was copied; owh records each image's outcome separately.
+* `digest-lock.json` in the package, or the package record in owh (`GET /packages/<id>`).
+====
+
+Proceed to xref:05-module-04-connected.adoc[Module 4: Connected Quay and proxy cache].

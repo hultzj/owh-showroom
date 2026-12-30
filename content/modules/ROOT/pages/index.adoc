@@ -1,4 +1,4 @@
-= CHANGE-ME lab title
+= Operator Warehouse: mirror OpenShift operators to connected and disconnected Quay
 :navtitle: Introduction
 
 ifeval::["{feature_maturity}" == "TP"]
@@ -11,27 +11,47 @@ WARNING: This lab uses a *Developer Preview* feature. Developer Preview features
 as-is, with no support and no guarantee of future availability.
 endif::[]
 
-CHANGE-ME one-line tagline.
+Install Operator Warehouse (owh) from scratch, then use it to get OpenShift operators into a
+connected Quay, a Quay proxy cache and a fully disconnected Quay, and add operators later
+without shipping everything again.
 
-// What the lab examines, and why it matters outside the lab.
-CHANGE-ME
+Clusters that cannot reach the internet still need operators, and the catalog they install
+from has to match the images that are actually in their registry. owh is a single Rust service
+with a web UI. It picks operators per cluster, fetches every image by digest, builds a filtered
+catalog pinned by digest, and either pushes straight to a registry or produces a package you
+carry across the air gap. When a pull fails it classifies the failure, diagnoses it and can
+post the diagnosis to Slack.
+
+Every step in this guide was run on a fresh RHEL 10 builder and a disconnected single-node
+OpenShift {ocp_version} cluster, and every step has a video of that run.
 
 The lab progresses through these tasks:
 
-. CHANGE-ME
+. Read the architecture: what each owh component does and how an image travels.
+. Install owh on a fresh RHEL builder and load the operator catalogs.
+. Register a cluster, choose operators and build a base package; watch a failed pull get diagnosed.
+. Push to a connected Quay, and set up a Quay proxy cache for `registry.redhat.io`.
+. Carry the package to a disconnected host, push it into the disconnected Quay and install an operator.
+. Add an operator after the build and ship only the difference (a delta package).
 
 == Learning objectives
 
 By the end of the lab you will be able to:
 
-* CHANGE-ME
+* Explain how owh turns a list of operators into images, a pinned catalog and cluster resources.
+* Install and secure owh on RHEL: encrypted pull secret, admin and viewer roles.
+* Mirror operators into a connected Quay and verify every image by digest.
+* Configure a Quay organization as a pull-through cache for `registry.redhat.io`.
+* Push a package into a disconnected Quay and install an operator from it.
+* Ship a delta package that leaves out what the disconnected registry already has.
 
 == How to run the lab
 
 Each exercise names the state to change, the evidence to inspect, and the
 result that must be verified. Do not treat command completion as proof.
 Compare the observed resource, policy, or event with the stated expected
-result before continuing. Facilitators: see
+result before continuing. Each exercise has a video of the same step; watch it
+first if you are unsure what you should see. Facilitators: see
 xref:92-facilitator-guide.adoc[Facilitator Guide].
 
 == Lab map
@@ -40,19 +60,46 @@ xref:92-facilitator-guide.adoc[Facilitator Guide].
 |===
 | Module | Outcome | Time
 
-| 1. CHANGE-ME
-| CHANGE-ME
-| CHANGE-ME min
+| 1. Architecture
+| Name every owh component and trace one image from Red Hat to the cluster
+| 10 min
+
+| 2. Install owh
+| owh running on a fresh RHEL 10 builder; pull secret stored encrypted; catalogs loaded
+| 30 min
+
+| 3. Build a package
+| Cluster registered, operators chosen, base package built; a failed pull diagnosed
+| 30 min + mirror time
+
+| 4. Connected Quay and proxy cache
+| Images pushed straight to a connected Quay and verified; proxy cache serving `registry.redhat.io`
+| 40 min
+
+| 5. Fully disconnected Quay
+| Package carried across, pushed into the disconnected Quay, operator installed; air gap proven
+| 40 min
+
+| 6. Day 2: add operators
+| A new operator shipped as a delta package and installed
+| 30 min + mirror time
 |===
 
-*Total:* about CHANGE-ME minutes.
+*Total:* about 3 hours, plus mirror time (minutes, depending on bandwidth).
 
 == Technical model
 
-// Each layer in one sentence, then what no single layer covers on its own.
-CHANGE-ME
+* *owh serve* is the REST API and React UI; it keeps all state in PostgreSQL and queues jobs.
+* *owh worker* runs those jobs: catalog sync, mirroring into a content-addressed blob cache, and packaging.
+* *Triage* classifies each failed image copy, diagnoses the job (rules, optionally an OpenAI-compatible LLM) and posts to Slack.
+* *Quay* (here mirror-registry) is the registry clusters pull from: connected, proxy cache, or disconnected.
+* *OpenShift* pulls through the ImageDigestMirrorSet and the digest-pinned catalog that owh generates.
+
+No single layer covers the whole path. owh does not install operators on a disconnected
+cluster it cannot reach, and Quay does not know which images a catalog needs. The package's
+`digest-lock.json` and pinned catalog tie them together.
 
 == Start here
 
-Read xref:01-overview.adoc[Architecture and Control Boundaries], then verify
-the lab in xref:02-details.adoc[Prerequisites and Environment].
+Read xref:01-overview.adoc[Module 1: Architecture], then check what you need in
+xref:02-details.adoc[Prerequisites and Environment].

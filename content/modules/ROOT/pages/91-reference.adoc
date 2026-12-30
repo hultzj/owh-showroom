@@ -5,11 +5,27 @@
 
 [cols="1,3",options="header"]
 |===
-| Project | Use it for
+| Project | Role in this guide
 
-| link:https://CHANGE-ME[CHANGE-ME^]
-| CHANGE-ME
+| Operator Warehouse (owh)
+| Catalog sync, per-cluster operator selection, mirroring by digest, filtered and pinned catalogs, packages and deltas, triage. Source: the `operator-warehouse` repository, `owh/` (Rust) and `frontend/` (React).
+
+| mirror-registry (Red Hat Quay)
+| The connected Quay (Module 4) and the disconnected Quay (Modules 5 and 6). Red Hat Quay 3.12 in this lab.
+
+| Operator Lifecycle Manager (OLM)
+| Reads the CatalogSource, resolves Subscriptions, installs CSVs on the cluster.
+
+| skopeo
+| Independent read-back of tags and digests in Quay; nothing owh reports is taken on trust.
 |===
+
+== Documentation
+
+* Red Hat OpenShift Container Platform 4.22 documentation: link:https://docs.redhat.com/en/documentation/openshift_container_platform/4.22[docs.redhat.com^]. The guides used are *Disconnected environments* (mirror registry for Red Hat OpenShift, using Operator Lifecycle Manager in disconnected environments, disabling the default OperatorHub sources) and *Config APIs* (ImageDigestMirrorSet).
+* Red Hat Quay 3.12, *Use Red Hat Quay*, chapter "Red Hat Quay as a proxy cache for upstream registries": link:https://docs.redhat.com/en/documentation/red_hat_quay/3.12/html/use_red_hat_quay/quay-as-cache-proxy[docs.redhat.com^].
+
+// The OpenShift links point at the documentation set; deep links could not be checked automatically.
 
 == Evidence interpretation
 
@@ -17,17 +33,41 @@
 |===
 | Topic | Supported interpretation | Required evidence
 
-| CHANGE-ME
-| CHANGE-ME
-| CHANGE-ME
+| Package integrity
+| The file you carried is the one owh built
+| `sha256sum` equals the package checksum (Module 3, Exercise 4; Module 5, Exercise 1)
+
+| Pull secret protection
+| The secret is encrypted at rest, not only hidden by the API
+| The stored value does not contain `auths` (Module 2, Exercise 4)
+
+| Complete mirror
+| Every image the package names is in Quay
+| `present=12 missing=0` with skopeo, by digest (Module 4, Exercise 3)
+
+| Catalog pinning
+| The cluster's catalog cannot change under it
+| CatalogSource `spec.image` ends in `@sha256:…`; the pin tag and version tag share a digest
+
+| Air gap
+| Operator images came from the disconnected Quay
+| The node cannot resolve `registry.redhat.io` or connect to `1.1.1.1`, and reaches the disconnected Quay (Module 5, Exercise 4)
+
+| Delta safety
+| A delta is never pushed somewhere it cannot be pulled
+| `exit=1` with "needs its parent pushed" against an empty prefix; `exit=0` where the base went (Module 6)
 |===
 
 == What this lab does not prove
 
-* CHANGE-ME
+* High availability, Quay geo-replication, storage sizing or throughput at scale.
+* OpenShift release (platform) image mirroring; only operators are mirrored here.
+* LLM-based diagnosis. Triage ran on rules; the LLM path is configured with `OWH_LLM_BASE_URL`, `OWH_LLM_MODEL` and `~/.config/owh/llm-api-key` and was not exercised.
+* A cluster consuming the Quay proxy cache; the IDMS for it is shown, not applied.
+* `owh deploy` (owh applying resources to a cluster it can reach). The disconnected cluster here is applied with `oc` from the disconnected side.
+* Upgrades of the installed operators across catalog versions.
 
-== Sources and further reading
+== Further reading
 
-// The product doc sections each module follows (see page-set.md, Grounding).
-* Module 1: link:https://docs.redhat.com/CHANGE-ME[CHANGE-ME doc section^]
-* link:https://CHANGE-ME[CHANGE-ME^]
+* The `README.txt` inside every package: the exact push command and target for that package.
+* `owh --help` and `owh mirror --help` in the owh image (`podman run --rm localhost/owh:latest --help`).

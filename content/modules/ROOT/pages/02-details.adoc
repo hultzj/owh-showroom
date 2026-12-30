@@ -1,52 +1,111 @@
 = Prerequisites and Environment
 :navtitle: Prerequisites and Environment
 
+This guide is self-paced: you bring the hosts. There is no Showroom terminal; run each
+command on the host its exercise names.
+
 == What you need
 
+[cols="1,3",options="header"]
 |===
-| If you are… | You need
+| Host | You need
 
-| Every participant
-| The Showroom terminal tab (`oc` is already logged in) and the OpenShift
-Console tab. Where the console tab is removed (see `ui-config.yml`), say that
-the console opens in a new browser tab from the link under *Access details*.
+| Connected builder
+| RHEL 10 (verified on 10.3; RHEL 9 should also work but was not tested here), 8 vCPU, 32 GB RAM,
+300 GB disk, a user with `sudo`, outbound HTTPS to `registry.redhat.io`, `quay.io`,
+`registry.connect.redhat.com` and `mirror.openshift.com`. This guide used an AWS `m7i.2xlarge`.
 
-| CHANGE-ME
-| CHANGE-ME
+| The owh source
+| A checkout of the `operator-warehouse` repository on your workstation or the builder. Besides
+owh itself (`owh/`, `frontend/`), the guide uses its scripts `infra/builder/setup.sh`,
+`owh/run.sh`, `infra/guide/owh-api` (API helper) and `infra/guide/webhook-catcher.py` (Slack
+stand-in). Use `main` at or after merge commit `b29ce14`, which added the `infra/guide/` helpers and
+the split registry fields in *Run Mirror*. The videos were recorded from that code.
+
+| Your Red Hat pull secret
+| Downloaded from console.redhat.com, saved on the builder as `~/.config/owh/pull-secret.json`
+with mode `0600`. Never paste it into a chat, ticket or screen recording.
+
+| Disconnected host
+| RHEL with `podman`, `skopeo` and `oc`, a Quay it can push to (this lab: mirror-registry at
+`{disc_registry}`, namespace `owh`), and an auth file for that Quay.
+
+| OpenShift cluster
+| OpenShift {ocp_version} that pulls only from the disconnected Quay, with the default OperatorHub
+sources disabled (`disableAllDefaultSources: true`). This lab: single-node cluster `{cluster}`.
+
+| Transfer media
+| Anything that moves a few GB across the gap. The lab uses `scp` between the two hosts as a stand-in.
 |===
 
-Provided by the facilitator:
-
-* An OpenShift cluster with the lab deployed through OpenShift GitOps.
-* CHANGE-ME
+TIP: Module 4 installs a second, connected Quay on the builder itself. You do not need to provide one.
 
 == Run the pre-flight check
 
-Run these in the Showroom terminal:
+On the builder:
 
 [source,bash,role="execute",subs="attributes+"]
 ----
-oc whoami
-oc get namespace {lab_namespace}
-oc auth can-i CHANGE-ME -n {lab_namespace}
+cat /etc/redhat-release; podman --version; rpm -q jq; df -h --output=avail,target ~ | tail -1
+for h in registry.redhat.io quay.io registry.connect.redhat.com mirror.openshift.com; do printf "%-30s %s\n" $h "$(curl -s -o /dev/null -m 10 -w %\{http_code} https://$h/)"; done
+test -s ~/.config/owh/pull-secret.json && stat -c "%a %n" ~/.config/owh/pull-secret.json && jq -r ".auths | keys | join(\" \")" ~/.config/owh/pull-secret.json
 ----
 
-Expected result: `oc whoami` prints
-`system:serviceaccount:{showroom_namespace}:showroom`, the namespace is
-`Active`, and every `auth can-i` line prints `yes`.
-// UNVERIFIED
+Expected result: the release is `Red Hat Enterprise Linux release 10.3`, `jq` is installed, and
+there are well over 100 GB available. Each registry answers with an HTTP code (`404`, `200`, `302`);
+any code proves the builder reaches it, while `000` means it does not. The pull secret is mode `600`
+and lists `registry.redhat.io`, `quay.io` and `registry.connect.redhat.com`.
+
+video::{videos}/02-00-preflight.mp4[width=720,opts=controls]
+
+On the disconnected host, with the cluster's kubeconfig:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+export KUBECONFIG={kubeconfig}
+oc get clusterversion -o jsonpath='{.items[0].status.desired.version}{"\n"}'
+oc get operatorhub cluster -o jsonpath='{.spec.disableAllDefaultSources}{"\n"}'
+----
+
+Expected result: the version is `4.22.27` and `disableAllDefaultSources` prints `true`. With the
+default sources still on, OLM keeps trying catalogs it cannot reach and resolution stalls.
+
+video::{videos}/02-00-preflight-disc.mp4[width=720,opts=controls]
 
 == Access details
 
+The commands in this guide use the values below. Where yours differ, replace them as you paste.
+
 [cols="1,2",options="header"]
 |===
-| Setting | Value
+| Setting | Value in this lab
 
-| Lab namespace
-| `{lab_namespace}`
+| Disconnected host, as reached from the builder
+| `{disc_host}` (an SSH alias; the stand-in for your transfer media)
 
-| OpenShift Console
-| link:https://console-openshift-console.{cluster_domain}[console-openshift-console.{cluster_domain}^]
+| Cluster kubeconfig on the disconnected host
+| `{kubeconfig}`
+
+| Auth file for the disconnected Quay
+| `{disc_authfile}` (credentials for `{disc_registry}` only)
+
+| Cluster node, for the air-gap check
+| `core@{node_ip}`
+
+| owh UI and API
+| `http://localhost:8080` on the builder (reach it through `ssh -L 8080:localhost:8080`)
+
+| owh admin password
+| `~/.config/owh/admin-password` on the builder, generated by `owh/run.sh`
+
+| Connected Quay (Module 4)
+| `$(hostname -f):8443` on the builder, user `owh`, password in `~/.config/owh/quay-password`
+
+| Disconnected Quay
+| `{disc_registry}`, namespace `owh`
+
+| Cluster
+| `{cluster}`, OpenShift {ocp_version}
 |===
 
-Proceed to xref:03-module-01-CHANGE-ME.adoc[Module 1: CHANGE-ME].
+Proceed to xref:03-module-02-install.adoc[Module 2: Install owh].

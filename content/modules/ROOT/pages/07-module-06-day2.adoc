@@ -1,0 +1,206 @@
+= Module 6: Day 2, add operators
+:navtitle: Module 6: Day 2, add operators
+
+Clusters keep asking for more operators after the first delivery. Shipping the whole set again
+each time wastes days of transfer on a slow or physical link. The customer question: *when we add
+an operator, do we carry only what is new, and does the new catalog still include everything
+installed before?*
+
+In this module you add the Loki Operator to `{cluster}`, build a delta package against the base,
+compare the two, prove a delta refuses to land where its parent never went, and install Loki on
+the disconnected cluster.
+
+.New to these terms?
+[%collapsible]
+====
+* *Delta package* — a package that leaves out every blob its parent package already delivered to the same registry.
+* *Parent* — the earlier package (here `sno422-base`) the delta is computed against.
+* *Skipped blobs* — blobs owh knows the target already has, from its record of the parent.
+====
+
+== Technical context
+
+owh records every blob that goes into every package, per target registry. A delta for target
+`{disc_registry}/owh` with parent `sno422-base` includes only blobs that are not in the parent (or
+its parents). The delta still carries a complete `digest-lock.json` and a new filtered catalog
+listing *all* desired operators, old and new, pinned by a new digest. On the far side,
+`owh mirror --from file://` uploads the blobs it has and checks that every other blob already
+exists in the destination repository. If one does not, it stops with an error instead of pushing
+an image that cannot be pulled.
+
+== Learning objectives
+
+* Add an operator to a cluster after its base package shipped.
+* Build a delta and read how much it saved.
+* Show that a delta fails clearly without its parent, and succeeds where the parent went.
+* Install the new operator while the existing ones keep running.
+
+== Exercise 1: Add Loki and build a delta
+
+In the owh UI:
+
+. Open *Operator Catalog*, search `loki`, click *Add to cluster* on *Loki Operator*, choose channel `stable-6.7`, and click *Add operator*.
+. Open *Clusters*, then *View* on `{cluster}`: it now lists cert-manager, NMState and Loki.
+. Click *Run Mirror*. Set the package name to `sno422-delta-loki` and *Package for (disconnected registry)* to `{disc_registry}/owh`.
+. In the parent list, choose *Delta from sno422-base ({disc_registry}/owh)*.
+. Click *Start mirroring* and wait for *Package ready*.
+
+Expected result: *Package ready* at 100%, with *Includes* listing `owh-plan.json,
+imageset-config.yaml, digest-lock.json, README.txt, cluster-resources/, blobs/`. The cluster page
+shows `loki-operator` on `stable-6.7`.
+
+TIP: Pick a channel that has builds for your OpenShift version. For Loki, `stable-6.7` has 4.22
+bundles (6.7.0 to 6.7.2). Each version's supported OpenShift range is in
+`owh-api GET /catalog/operators/loki-operator` (`versions[].ocp_min` and `ocp_max`).
+
+video::{videos}/06-01-ui.mp4[width=720,opts=controls]
+
+== Exercise 2: Compare the delta with the base
+
+On the builder:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+for n in sno422-base sno422-delta-loki; do ID=$(owh-api GET /packages | jq -r ".[] | select(.name==\"$n\") | .id"); owh-api GET /packages/$ID | jq -c "{name, type, size, images: (.images|length), blobs}"; done
+DID=$(owh-api GET /packages | jq -r ".[] | select(.name==\"sno422-delta-loki\") | .id"); URL=$(owh-api POST /packages/$DID/ticket | jq -r .url); curl -s -o sno422-delta-loki.tar.gz "http://localhost:8080$URL"; ls -lh sno422-delta-loki.tar.gz
+tar -xzOf sno422-delta-loki.tar.gz README.txt | grep -A1 -i delta
+----
+
+Expected result:
+
+[cols="1,1,1,1,1",options="header"]
+|===
+| Package | Size | Images | Blobs included | Blobs skipped
+
+| `sno422-base` (base)
+| 2,892,055,780 B
+| 12
+| 372 (2.94 GB)
+| 0
+
+| `sno422-delta-loki` (delta)
+| 709,178,328 B
+| 17
+| 234 (0.72 GB)
+| 367 (2.94 GB)
+|===
+
+The delta describes all 17 images (the 12 from the base plus Loki's) but carries only the
+blobs the base did not, about a quarter of the size. Its README says: "This is a delta: it leaves
+out blobs that package sha256:1f6accf2… already pushed. Push that package (and its parents) to the
+same registry first." That checksum is the base package's.
+
+video::{videos}/06-02-delta.mp4[width=720,opts=controls]
+
+== Exercise 3: Negative control, a delta without its parent
+
+Push the delta into a repository prefix that never received the base (the builder's own registry
+on port 5000):
+
+[source,bash,role="execute",subs="attributes+"]
+----
+rm -rf ~/delta && mkdir -p ~/delta/store && tar -xzf sno422-delta-loki.tar.gz -C ~/delta/store
+podman run --rm --network host --security-opt label=disable --user 0 -v ~/delta:/work -v ~/.config/containers/auth.json:/auth.json:ro -v /etc/pki/ca-trust/extracted:/etc/pki/ca-trust/extracted:ro localhost/owh:latest mirror --from file:///work/store --to docker://$(hostname -f):5000/never-had-the-base --authfile /auth.json > neg.log 2>&1; echo "exit=$?"; grep -m1 -o "blob sha256:.*" neg.log
+----
+
+Expected result: `exit=1` and `blob sha256:… is neither in this package nor in the destination
+repository; a delta package needs its parent pushed to the same registry first`. owh refuses to
+leave an image that could not be pulled.
+
+Then carry the delta across:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+sha256sum sno422-delta-loki.tar.gz > sno422-delta-loki.tar.gz.sha256; time scp -q sno422-delta-loki.tar.gz sno422-delta-loki.tar.gz.sha256 {disc_host}:
+----
+
+Expected result: the copy completes (`real` about 1.5 to 2 s between the two hosts in this lab, against
+about 9.5 s for the base and the owh image in Module 5).
+
+video::{videos}/06-02-negative.mp4[width=720,opts=controls]
+
+== Exercise 4: Push the delta where the base went, and install Loki
+
+On the disconnected host:
+
+[source,bash,role="execute",subs="attributes+"]
+----
+REG={disc_registry}; sha256sum -c sno422-delta-loki.tar.gz.sha256; rm -rf ~/m6 && mkdir -p ~/m6/store && tar -xzf sno422-delta-loki.tar.gz -C ~/m6/store
+podman run --rm --network host --security-opt label=disable --user 0 -v ~/m6:/work -v {disc_authfile}:/auth.json:ro -v /etc/pki/ca-trust/extracted:/etc/pki/ca-trust/extracted:ro localhost/owh:latest mirror --from file:///work/store --to docker://$REG/owh --authfile /auth.json --resources /work/cluster-resources > m6.log 2>&1; echo "exit=$?"; grep -c "^pushed" m6.log; grep "^pushed.*loki" m6.log | cut -d@ -f1; tail -1 m6.log
+----
+
+Expected result: `sno422-delta-loki.tar.gz: OK`, `exit=0`, `17` images pushed, including
+`openshift-logging/loki-operator-bundle`, `logging-loki-rhel9`, `loki-rhel9-operator` and
+`lokistack-gateway-rhel9`, and the three cluster resources written. The same delta that failed in
+Exercise 3 succeeds here, because this registry already holds the base.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+export KUBECONFIG={kubeconfig}; oc apply -f ~/m6/cluster-resources/
+oc get catalogsource -n openshift-marketplace {catalog_source} -o jsonpath="{.spec.image}{\"\n\"}"
+sleep 15; until [ "$(oc get catalogsource -n openshift-marketplace {catalog_source} -o jsonpath={.status.connectionState.lastObservedState})" = READY ]; do sleep 5; done; oc get packagemanifests -n openshift-marketplace -l catalog={catalog_source} -o name
+----
+
+Expected result: the three resources are `configured`, the CatalogSource now points at a new
+digest (`…redhat-operator-index@sha256:8de16fd6…`), and the catalog offers three packages:
+`openshift-cert-manager-operator`, `loki-operator` and `kubernetes-nmstate-operator`.
+If the list comes back empty, the old catalog pod reported `READY` while the new one was still
+starting (seen once in a re-run); wait a few seconds and run `oc get packagemanifests …` again.
+
+NOTE: The CatalogSource was already `READY` on the old image, so the `sleep 15` gives OLM time to
+start serving the new one before the loop checks.
+
+[source,bash,role="execute",subs="attributes+"]
+----
+oc apply -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-operators-redhat
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: openshift-operators-redhat
+  namespace: openshift-operators-redhat
+spec: {}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: loki-operator
+  namespace: openshift-operators-redhat
+spec:
+  name: loki-operator
+  channel: stable-6.7
+  source: {catalog_source}
+  sourceNamespace: openshift-marketplace
+YAML
+until CSV=$(oc get sub -n openshift-operators-redhat loki-operator -o jsonpath={.status.currentCSV}) && [ -n "$CSV" ] && [ "$(oc get csv -n openshift-operators-redhat $CSV -o jsonpath={.status.phase} 2>/dev/null)" = Succeeded ]; do sleep 10; done; echo "$CSV Succeeded"
+oc get csv -A -l '!olm.copiedFrom' -o custom-columns=NAMESPACE:.metadata.namespace,CSV:.metadata.name,PHASE:.status.phase
+----
+
+Expected result: `loki-operator.v6.7.2 Succeeded`. The final table lists each operator once, in
+its own namespace: `cert-manager-operator.v1.21.1`, `kubernetes-nmstate-operator.4.22.0-202612090832`
+and `loki-operator.v6.7.2` (plus OLM's own `packageserver`), all `Succeeded`. Moving the catalog
+to the new digest did not disturb the operators installed earlier.
+
+video::{videos}/06-03-install.mp4[width=720,opts=controls]
+
+== Evidence checkpoint
+
+Before continuing, verify that you can answer:
+
+* How does owh know which blobs to leave out of a delta?
+* Why does the delta's catalog list cert-manager and NMState, which were already shipped?
+* What exactly made the push in Exercise 3 fail and the one in Exercise 4 succeed?
+
+.Answer key
+[%collapsible]
+====
+* PostgreSQL records every blob of every package; the delta subtracts those of its parent chain for the same target registry.
+* The catalog replaces the old one on the cluster. If it listed only Loki, cert-manager and NMState would lose their catalog and could no longer be updated.
+* The destination repository: one never received the base's blobs, the other did. owh checks each blob it does not carry.
+====
+
+Proceed to xref:90-cleanup.adoc[Cleanup].
